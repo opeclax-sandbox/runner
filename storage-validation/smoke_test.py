@@ -5,6 +5,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit, urlunsplit
 
 BASE = os.environ.get("STORAGE_BASE_URL", "https://ocodejs-cloud-storage.huynhthuongg2505-f9b.workers.dev").rstrip("/")
 CI_SECRET = os.environ.get("STORAGE_CI_SECRET", "")
@@ -60,7 +61,14 @@ def main():
     if not candidates:
         print("SKIP Range test: API response exposes no explicit download URL")
     else:
-        req = urllib.request.Request(candidates[0], headers={"Range": "bytes=0-0", "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}, method="GET")
+        candidate = candidates[0]
+        parsed = urlsplit(candidate)
+        if parsed.hostname and parsed.hostname.endswith(".workers.dev"):
+            # /api/files builds absolute URLs from the CI host; use the production
+            # hostname for the public file route because CI host intentionally
+            # exposes only /api/quota and /api/files.
+            candidate = urlunsplit(("https", "storage.ocodejs.studio", parsed.path, parsed.query, parsed.fragment))
+        req = urllib.request.Request(candidate, headers={"Range": "bytes=0-0", "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
                 assert response.status == 206, f"Range request returned HTTP {response.status}, expected 206"
