@@ -6,11 +6,13 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE = os.environ.get("STORAGE_BASE_URL", "https://storage.ocodejs.studio").rstrip("/")
+BASE = os.environ.get("STORAGE_BASE_URL", "https://ocodejs-cloud-storage.huynhthuongg2505-f9b.workers.dev").rstrip("/")
+CI_SECRET = os.environ.get("STORAGE_CI_SECRET", "")
+HEADERS = {"x-api-key": CI_SECRET} if CI_SECRET else {}
 TIMEOUT = 30
 
 def get(path, headers=None):
-    req = urllib.request.Request(BASE + path, headers=headers or {}, method="GET")
+    req = urllib.request.Request(BASE + path, headers=(headers if headers is not None else HEADERS), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             return response.status, response.headers, response.read()
@@ -20,6 +22,8 @@ def get(path, headers=None):
 
 def main():
     failures = []
+    if not CI_SECRET:
+        raise RuntimeError("STORAGE_CI_SECRET is not configured in GitHub Actions")
     status, _, body = get("/api/quota")
     assert status == 200, f"/api/quota returned HTTP {status}"
     quota = json.loads(body)
