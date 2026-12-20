@@ -1,0 +1,30 @@
+name: OCODEJS Storage API validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Storage API base URL
+        required: false
+        default: https://storage.ocodejs.studio
+        type: string
+  push:
+    branches: [storage-api-validation]
+    paths:
+      - "storage-validation/**"
+      - ".github/workflows/storage-api-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  read-only-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run read-only API checks
+        env:
+          STORAGE_BASE_URL: ${{ inputs.base_url || 'https://storage.ocodejs.studio' }}
+        run: python3 storage-validation/smoke_test.py
