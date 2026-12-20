@@ -11,8 +11,12 @@ TIMEOUT = 30
 
 def get(path, headers=None):
     req = urllib.request.Request(BASE + path, headers=headers or {}, method="GET")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
-        return response.status, response.headers, response.read()
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(512).decode("utf-8", errors="replace").replace("\\n", " ")
+        raise RuntimeError(f"GET {path} returned HTTP {exc.code}; server={detail}") from exc
 
 def main():
     failures = []
