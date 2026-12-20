@@ -9,78 +9,110 @@ from urllib.parse import urlsplit, urlunsplit
 
 BASE = os.environ.get("STORAGE_BASE_URL", "https://ocodejs-cloud-storage.huynhthuongg2505-f9b.workers.dev").rstrip("/")
 CI_SECRET = os.environ.get("STORAGE_CI_SECRET", "")
-HEADERS = {"x-api-key": CI_SECRET, "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"} if CI_SECRET else {"User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}
+UA = "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"
+HEADERS = {"User-Agent": UA}
+if CI_SECRET:
+    HEADERS["x-api-key"] = CI_SECRET
 TIMEOUT = 30
+failures = []
 
-def get(path, headers=None):
-    req = urllib.request.Request(BASE + path, headers=(headers if headers is not None else HEADERS), method="GET")
+def request(url, method="GET", headers=None, data=None):
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": UA}, method=method, data=data)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             return response.status, response.headers, response.read()
     except urllib.error.HTTPError as exc:
-        detail = exc.read(512).decode("utf-8", errors="replace").replace("\\n", " ")
-        raise RuntimeError(f"GET {path} returned HTTP {exc.code}; server={detail}") from exc
+        return exc.code, exc.headers, exc.read(512)
+
+def check(label, fn):
+    try:
+        fn()
+    except Exception as exc:
+        failures.append(f"{label}: {type(exc).__name__}: {exc}")
+        print(f"FAIL {label}: {type(exc).__name__}: {exc}")
+    else:
+        print(f"PASS {label}")
 
 def main():
-    failures = []
     if not CI_SECRET:
         raise RuntimeError("STORAGE_CI_SECRET is not configured in GitHub Actions")
-    status, _, body = get("/api/quota")
-    assert status == 200, f"/api/quota returned HTTP {status}"
-    quota = json.loads(body)
-    required = ("limit_bytes", "used_bytes", "remaining_bytes", "unlimited_downloads")
-    assert all(k in quota for k in required), "Quota response is missing required fields"
-    assert all(isinstance(quota[k], int) and quota[k] >= 0 for k in required[:3]), "Quota byte fields must be non-negative integers"
-    assert quota["remaining_bytes"] == quota["limit_bytes"] - quota["used_bytes"], "Quota arithmetic mismatch"
-    assert quota["unlimited_downloads"] is True, "unlimited_downloads is not true"
-    print("PASS quota endpoint and arithmetic")
 
-    status, _, body = get("/api/files")
-    assert status == 200, f"/api/files returned HTTP {status}"
-    payload = json.loads(body)
-    files = payload if isinstance(payload, list) else payload.get("files")
-    assert isinstance(files, list), "Files response is not a list or {files:[...]}"
-    print(f"PASS files endpoint ({len(files)} records)")
-    total = 0
-    for item in files:
-        size = item.get("size", item.get("size_bytes", item.get("bytes", 0)))
-        if isinstance(size, int) and size >= 0:
-            total += size
-    if files and total:
-        assert quota["used_bytes"] >= total, "Quota used_bytes is lower than listed file bytes"
-    print("PASS listed file metadata sanity")
+    quota = {}
+    files = []
+    def quota_check():
+        status, _, body = request(BASE + "/api/quota", headers=HEADERS)
+        assert status == 200, f"HTTP {status}"
+        q = json.loads(body)
+        required = ("limit_bytes", "used_bytes", "remaining_bytes", "unlimited_downloads")
+        assert all(k in q for k in required), "missing quota fields"
+        assert all(isinstance(q[k], int) and q[k] >= 0 for k in required[:3]), "invalid quota byte fields"
+        assert q["remaining_bytes"] == q["limit_bytes"] - q["used_bytes"], "quota arithmetic mismatch"
+        assert q["unlimited_downloads"] is True, "unlimited_downloads is not true"
+        quota.update(q)
+    check("quota endpoint and arithmetic", quota_check)
 
-    # Probe byte-range support only when an explicit HTTP(S) download URL is present.
-    candidates = []
-    for item in files:
-        for key in ("download_url", "url", "file_url", "playback_url"):
-            value = item.get(key)
-            if isinstance(value, str) and value.startswith(("https://", "http://")):
-                candidates.append(value)
-                break
-    if not candidates:
-        print("SKIP Range test: API response exposes no explicit download URL")
-    else:
+    def files_check():
+        status, _, body = request(BASE + "/api/files", headers=HEADERS)
+        assert status == 200, f"HTTP {status}"
+        payload = json.loads(body)
+        records = payload if isinstance(payload, list) else payload.get("files")
+        assert isinstance(records, list), "response is not a list or {files:[...]}"
+        files.extend(records)
+        total = sum(x.get("size", x.get("size_bytes", x.get("bytes", 0))) for x in records
+                    if isinstance(x.get("size", x.get("size_bytes", x.get("bytes", 0))), int)
+                    and x.get("size", x.get("size_bytes", x.get("bytes", 0))) >= 0)
+        if records and total and quota:
+            assert quota["used_bytes"] >= total, "quota used_bytes is lower than listed file bytes"
+        print(f"PASS files endpoint ({len(records)} records) and metadata sanity")
+    check("files endpoint and metadata", files_check)
+
+    def no_key_check():
+        status, _, _ = request(BASE + "/api/quota", headers={"User-Agent": UA})
+        assert status == 401, f"expected 401, got {status}"
+    check("missing x-api-key is rejected", no_key_check)
+
+    def health_block_check():
+        status, _, _ = request(BASE + "/api/health", headers=HEADERS)
+        assert status == 404, f"expected 404, got {status}"
+    check("CI GET /api/health is blocked", health_block_check)
+
+    def post_block_check():
+        status, _, _ = request(BASE + "/api/files", method="POST", headers=HEADERS, data=b"{}")
+        assert status == 404, f"expected 404, got {status}"
+    check("CI POST /api/files is blocked", post_block_check)
+
+    def range_check():
+        candidates = []
+        for item in files:
+            for key in ("download_url", "url", "file_url", "playback_url"):
+                value = item.get(key)
+                if isinstance(value, str) and value.startswith(("https://", "http://")):
+                    candidates.append(value)
+                    break
+        if not candidates:
+            print("SKIP HTTP Range: no explicit download URL in API response")
+            return
+        parsed = urlsplit(candidates[0])
         candidate = candidates[0]
-        parsed = urlsplit(candidate)
         if parsed.hostname and parsed.hostname.endswith(".workers.dev"):
-            # /api/files builds absolute URLs from the CI host; use the production
-            # hostname for the public file route because CI host intentionally
-            # exposes only /api/quota and /api/files.
             candidate = urlunsplit(("https", "storage.ocodejs.studio", parsed.path, parsed.query, parsed.fragment))
-        req = urllib.request.Request(candidate, headers={"Range": "bytes=0-0", "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
-                assert response.status == 206, f"Range request returned HTTP {response.status}, expected 206"
-                data = response.read(2)
-                assert len(data) == 1, "Range response did not return exactly one byte"
-                print("PASS HTTP Range request")
-        except urllib.error.HTTPError as exc:
-            raise AssertionError(f"Range request returned HTTP {exc.code}") from exc
+        status, headers, data = request(candidate, headers={"Range": "bytes=0-0", "User-Agent": UA})
+        assert status == 206, f"expected 206, got {status}"
+        assert headers.get("Content-Range", "").startswith("bytes 0-0/"), "missing/invalid Content-Range"
+        assert headers.get("Accept-Ranges", "").lower() == "bytes", "missing Accept-Ranges: bytes"
+        assert len(data) == 1, f"expected exactly one byte, got {len(data)}"
+    check("HTTP byte-range response", range_check)
+
+    if failures:
+        print("\nSMOKE TEST FAILED:")
+        for failure in failures:
+            print("- " + failure)
+        sys.exit(1)
+    print("\nALL READ-ONLY CHECKS PASSED")
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"FATAL: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(1)
