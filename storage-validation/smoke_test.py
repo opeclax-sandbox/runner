@@ -8,7 +8,7 @@ import urllib.request
 
 BASE = os.environ.get("STORAGE_BASE_URL", "https://ocodejs-cloud-storage.huynhthuongg2505-f9b.workers.dev").rstrip("/")
 CI_SECRET = os.environ.get("STORAGE_CI_SECRET", "")
-HEADERS = {"x-api-key": CI_SECRET} if CI_SECRET else {}
+HEADERS = {"x-api-key": CI_SECRET, "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"} if CI_SECRET else {"User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}
 TIMEOUT = 30
 
 def get(path, headers=None):
