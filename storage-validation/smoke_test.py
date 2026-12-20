@@ -60,7 +60,7 @@ def main():
     if not candidates:
         print("SKIP Range test: API response exposes no explicit download URL")
     else:
-        req = urllib.request.Request(candidates[0], headers={"Range": "bytes=0-0"}, method="GET")
+        req = urllib.request.Request(candidates[0], headers={"Range": "bytes=0-0", "User-Agent": "ocodejs-storage-ci/1.0 (+https://ocodejs.studio)"}, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
                 assert response.status == 206, f"Range request returned HTTP {response.status}, expected 206"
